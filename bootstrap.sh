@@ -47,10 +47,10 @@ BREW_PACKAGES=(
 # ---------------------------------------------------------------- output
 
 if [ -t 1 ]; then
-  C_BOLD=$'\033[1m' C_DIM=$'\033[2m' C_BLUE=$'\033[1;34m' C_GREEN=$'\033[32m'
-  C_YELLOW=$'\033[33m' C_RED=$'\033[31m' C_OFF=$'\033[0m' CLR=$'\r\033[K' TTY=1
+  C_BOLD=$'\033[1m' C_DIM=$'\033[2m' C_BLUE=$'\033[1;34m' C_CYAN=$'\033[1;36m'
+  C_GREEN=$'\033[32m' C_YELLOW=$'\033[33m' C_RED=$'\033[31m' C_OFF=$'\033[0m' CLR=$'\r\033[K' TTY=1
 else
-  C_BOLD='' C_DIM='' C_BLUE='' C_GREEN='' C_YELLOW='' C_RED='' C_OFF='' CLR='' TTY=0
+  C_BOLD='' C_DIM='' C_BLUE='' C_CYAN='' C_GREEN='' C_YELLOW='' C_RED='' C_OFF='' CLR='' TTY=0
 fi
 
 SECTION=0
@@ -133,6 +133,47 @@ ask_yes() {
   printf '  %s %s[y/N]%s ' "$*" "$C_DIM" "$C_OFF"
   read -r answer
   [[ "$answer" == [Yy]* ]]
+}
+
+# ---------------------------------------------------------------- banner
+
+# Big ASCII banner for the start of the run. The art is a
+# `figlet -f bigmono9 bootstrap` rendered once and pasted in; the script
+# itself never runs figlet. The rows get a dark-blue -> white color ramp on
+# 256-color terminals, blue/cyan on 8-color ones, and no escapes at all when
+# stdout is not a terminal, so redirected and logged output stays clean.
+banner() {
+  local -a art=(
+    ' █'
+    ' █                      █             █'
+    ' █                      █             █'
+    ' █▓██    ███    ███   █████  ▒███▒  █████   █▒██▒ ░███░  █▓██'
+    ' █▓ ▓█  █▓ ▓█  █▓ ▓█    █    █▒ ░█    █     ██  █ █▒ ▒█  █▓ ▓█'
+    ' █   █  █   █  █   █    █    █▒░      █     █         █  █   █'
+    ' █   █  █   █  █   █    █    ░███▒    █     █     ▒████  █   █'
+    ' █   █  █   █  █   █    █       ▒█    █     █     █▒  █  █   █'
+    ' █▓ ▓█  █▓ ▓█  █▓ ▓█    █░   █░ ▒█    █░    █     █░ ▓█  █▓ ▓█'
+    ' █▓██    ███    ███     ▒██  ▒███▒    ▒██   █     ▒██▒█  █▓██'
+    '                                                         █'
+    '                                                         █'
+    '                                                         █'
+  )
+  local -a ramp=()
+  if [ "$TTY" = 1 ]; then
+    if [ "$(tput colors 2>/dev/null || echo 0)" -ge 256 ]; then
+      local c
+      for c in 19 21 27 33 39 45 51 87 123 159 195 225 231; do
+        ramp+=($'\033[1;38;5;'"$c"'m')
+      done
+    else
+      ramp=("$C_BOLD$C_BLUE" "$C_BOLD$C_BLUE" "$C_BOLD$C_BLUE" "$C_BOLD$C_BLUE" "$C_BOLD$C_BLUE" "$C_BOLD$C_BLUE" "$C_BOLD$C_CYAN" "$C_BOLD$C_CYAN" "$C_BOLD$C_CYAN" "$C_BOLD$C_CYAN" "$C_BOLD$C_CYAN" "$C_BOLD$C_CYAN" "$C_BOLD$C_CYAN")
+    fi
+  fi
+  local i
+  for i in "${!art[@]}"; do
+    printf '%s%s%s\n' "${ramp[i]:-}" "${art[i]}" "$C_OFF"
+  done
+  printf '%s  tools → dotfiles → done%s\n' "$C_DIM" "$C_OFF"
 }
 
 # ---------------------------------------------------------------- fetch
@@ -457,6 +498,7 @@ setup_nvim() {
 # ---------------------------------------------------------------- main
 
 main() {
+  banner
   start_sudo
   local start=$SECONDS
 
