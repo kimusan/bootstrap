@@ -10,6 +10,16 @@ Use `bash -c "$(curl ...)"`, not `curl ... | bash`: chezmoi asks once for the ag
 
 Asks you to log in to GitHub once with `gh auth login` (it shows a one-time code you enter at github.com/login/device — no SSH key or PAT setup needed), since the dotfiles repo is private. Safe to re-run; anything already installed is skipped.
 
+On a machine without a browser (SSH-only VPS), pass a token instead — no prompts at all:
+
+```bash
+read -rs GH_TOKEN && export GH_TOKEN   # paste a token, not echoed, not in history
+bootstrap.sh --allow-root              # or without --allow-root on a normal machine
+unset GH_TOKEN                         # afterwards; gh has stored the credentials
+```
+
+Get the token with `gh auth token` on a machine that is already logged in, or create one at github.com/settings/tokens (needs the `repo` scope for the private dotfiles repo).
+
 It asks for your sudo password once at the start, then shows one line per step with a spinner and a ✓ when it's done. Installer output goes to `~/.local/state/bootstrap/bootstrap-<date>.log` instead of the screen. If a step fails, you see its last 15 lines and the log path; a step that's allowed to fail (fisher, omf, nvm, Lazy sync) is listed as a warning at the end instead of stopping the run. Steps that need you (the chezmoi passphrase, `chsh`) run in the open.
 
 To see all output on screen as well, run it with `VERBOSE=1`:

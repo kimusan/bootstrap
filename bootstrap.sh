@@ -542,20 +542,42 @@ chezmoi_install() {
   sh -c "$script" -- -b "$HOME/.bin"
 }
 
-# Authenticate to GitHub with the gh CLI: no SSH key or PAT setup needed,
-# the device flow just asks for a one-time code at github.com/login/device
-# (shown in the terminal, can be entered from any device with a browser).
+# Authenticate to GitHub with the gh CLI; first way that applies wins:
+# 1. already logged in (stored auth — checked with the token env vars
+#    cleared, because gh auth status also reports success when GH_TOKEN is
+#    merely exported, and that wouldn't survive this shell)
+# 2. GH_TOKEN/GITHUB_TOKEN env var: fully non-interactive, for SSH sessions
+#    where no browser can be opened. Get it with `gh auth token` on a
+#    machine that is already logged in, or create one at
+#    github.com/settings/tokens (repo scope, for the private dotfiles repo).
+#    Fed to gh via stdin so it never lands in the log or a command line, and
+#    with the env vars cleared for the call — gh refuses `auth login` while
+#    GH_TOKEN is exported ("The value of GH_TOKEN environment variable is
+#    being used for authentication").
+# 3. device flow: one-time code entered at github.com/login/device (shown in
+#    the terminal, can be entered from any device with a browser).
 # gh auth setup-git then makes git use gh as its credential helper, so the
 # private dotfiles repo clones over HTTPS without any further setup.
+# Afterwards the token env vars are unset: the token is stored in gh now, and
+# as long as the vars stay exported gh keeps using them over the stored
+# credentials and prepends that "being used for authentication" notice to
+# every command (including the git credential helper chezmoi calls).
 ensure_github_auth() {
   have gh || die "gh (GitHub CLI) is not installed, cannot authenticate to GitHub"
-  if gh auth status >/dev/null 2>&1; then
+  if env -u GH_TOKEN -u GITHUB_TOKEN gh auth status >/dev/null 2>&1; then
     skip "GitHub auth (gh)"
+  elif [ -n "${GH_TOKEN:-}" ] || [ -n "${GITHUB_TOKEN:-}" ]; then
+    printf '%s' "${GH_TOKEN:-$GITHUB_TOKEN}" |
+      env -u GH_TOKEN -u GITHUB_TOKEN \
+        gh auth login --hostname github.com --with-token ||
+      die "gh auth login with GH_TOKEN/GITHUB_TOKEN failed (is the token valid?)"
+    ok "GitHub auth (gh, token)"
   else
     interactive "gh auth login (one-time code at github.com/login/device)" \
       gh auth login --hostname github.com --git-protocol https --web \
-      || die "gh auth login failed"
+      || die "gh auth login failed (no browser? re-run with GH_TOKEN set, see README)"
   fi
+  unset GH_TOKEN GITHUB_TOKEN
   gh auth setup-git >/dev/null 2>&1 || true
 }
 
