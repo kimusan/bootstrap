@@ -498,8 +498,11 @@ install_hishtory() {
     if _run "Install hishtory" hishtory_install; then
       :
     else
-      _show_failure "Install hishtory"
-      warn "hishtory.dev installer failed; installing the release binary from GitHub instead"
+      # No _show_failure here on purpose: the installer's failure output is a
+      # Python traceback (e.g. its backend being down, "HTTP Error 502"),
+      # which is just noise seconds before the release-binary fallback
+      # handles it. The full output stays in the log file.
+      warn "hishtory.dev installer failed (details in the log); installing the release binary from GitHub instead"
       step "Install hishtory (release binary)" hishtory_release_install
     fi
   fi
