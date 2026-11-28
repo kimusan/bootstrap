@@ -8,6 +8,11 @@
 #   git clone --depth 1 https://github.com/kimusan/bootstrap /tmp/bootstrap \
 #     && bash /tmp/bootstrap/bootstrap.sh
 #
+# On a VPS or similar where root is the only user:
+#   bootstrap.sh --allow-root
+# (Homebrew refuses to run as root; in this mode gh comes from GitHub's apt
+# repository and zellij and lazygit are installed as release binaries.)
+#
 # Use the bash -c form, not `curl | bash`: chezmoi asks for the age passphrase
 # and chsh asks for your password, and both need the terminal on stdin.
 #
@@ -210,9 +215,34 @@ fetch_raw() {
 
 # ---------------------------------------------------------------- setup
 
+ALLOW_ROOT=0
+for arg in "$@"; do
+  case "$arg" in
+    --allow-root) ALLOW_ROOT=1 ;;
+    *) printf 'Unknown option: %s\n' "$arg" >&2; exit 1 ;;
+  esac
+done
+
+AS_ROOT=0
 if [ "$(id -u)" -eq 0 ]; then
-  echo "Run this as your normal user, not root. It uses sudo where needed." >&2
-  exit 1
+  if [ "$ALLOW_ROOT" = 1 ]; then
+    AS_ROOT=1
+  else
+    echo "Run this as your normal user, not root. It uses sudo where needed." >&2
+    echo "On a VPS or similar where root is the only user, re-run with: --allow-root" >&2
+    exit 1
+  fi
+fi
+if [ "$ALLOW_ROOT" = 1 ] && [ "$AS_ROOT" = 0 ]; then
+  note "--allow-root has no effect when not running as root"
+fi
+
+# Root doesn't need sudo, and minimal VPS images often don't even have it.
+SUDO=sudo
+if [ "$AS_ROOT" = 1 ]; then
+  SUDO=""
+  warn "Running as root: sudo steps run directly and Homebrew is skipped (it refuses root)."
+  note "gh comes from GitHub's apt repo; zellij and lazygit as release binaries."
 fi
 
 mkdir -p "$LOG_DIR"
@@ -223,10 +253,13 @@ OS_ID=unknown
 [ -r /etc/os-release ] && OS_ID="$(. /etc/os-release && echo "${ID:-unknown}")"
 
 # Ask for the sudo password once, then keep the ticket fresh so quiet steps
-# never stop at a hidden prompt.
+# never stop at a hidden prompt. As root there is nothing to ask.
 start_sudo() {
   printf '%sbootstrap%s on %s (%s)\n' "$C_BOLD" "$C_OFF" "$(hostname -s 2>/dev/null || hostname)" "$OS_ID"
   note "log: $LOG"
+  if [ "$AS_ROOT" = 1 ]; then
+    return 0
+  fi
   sudo -v -p "  sudo password for %u: "
   while true; do sudo -n true; sleep 50; kill -0 "$$" || exit; done 2>/dev/null &
 }
@@ -270,24 +303,98 @@ brew_install() {
   fi
 }
 
-apt_get() { sudo DEBIAN_FRONTEND=noninteractive apt-get "$@"; }
+# $SUDO env VAR=val: with sudo the var goes through env; as root ($SUDO empty)
+# env applies it directly. Writing `$SUDO VAR=val apt-get` would break as root:
+# bash only treats VAR=val as an assignment when it precedes the command at
+# parse time, so after $SUDO expands to nothing it would become the command.
+apt_get() { $SUDO env DEBIAN_FRONTEND=noninteractive apt-get "$@"; }
 
 add_neovim_ppa() {
-  sudo add-apt-repository -y ppa:neovim-ppa/unstable
+  $SUDO add-apt-repository -y ppa:neovim-ppa/unstable
   apt_get update -qq
 }
 
-install_packages_ubuntu() {
+apt_install_base() {
   step "apt update" apt_get update -qq
-  step "Install software-properties-common" apt_get install -y software-properties-common
-  if grep -rqs "neovim-ppa/unstable" /etc/apt/sources.list.d/; then
-    skip "Neovim PPA"
+  if [ "$OS_ID" = ubuntu ]; then
+    step "Install software-properties-common" apt_get install -y software-properties-common
+    if grep -rqs "neovim-ppa/unstable" /etc/apt/sources.list.d/; then
+      skip "Neovim PPA"
+    else
+      step "Add Neovim PPA" add_neovim_ppa
+    fi
   else
-    step "Add Neovim PPA" add_neovim_ppa
+    note "no PPAs on $OS_ID: using the archive's neovim (may be old for LazyVim)"
   fi
   step "apt install ${#APT_PACKAGES[@]} packages + neovim" apt_get install -y "${APT_PACKAGES[@]}" neovim
+}
+
+install_packages_ubuntu() {
+  apt_install_base
   ensure_brew
   brew_install "${BREW_ON_UBUNTU[@]}"
+}
+
+# Homebrew refuses to run as root, so in --allow-root mode the brew tools
+# come from elsewhere: gh from GitHub's own apt repository, zellij and
+# lazygit as static (musl) release binaries unpacked into ~/.bin, which the
+# dotfiles' conf.d/paths.fish puts on fish's PATH.
+GH_KEYRING="${GH_KEYRING:-/usr/share/keyrings/githubcli-archive-keyring.gpg}"
+GH_APT_LIST="${GH_APT_LIST:-/etc/apt/sources.list.d/github-cli.list}"
+
+gh_apt_install() {
+  curl -fsSL https://cli.github.com/github-cli.gpg |
+    $SUDO tee "$GH_KEYRING" >/dev/null
+  printf 'deb [arch=%s signed-by=%s] https://cli.github.com stable main\n' \
+    "$(dpkg --print-architecture)" "$GH_KEYRING" |
+    $SUDO tee "$GH_APT_LIST" >/dev/null
+  apt_get update -qq
+  apt_get install -y gh
+}
+
+# install_release_binary OWNER/REPO ASSET-REGEX DEST BINARY: download the
+# matching asset of the latest GitHub release and unpack BINARY into DEST.
+# The tmp dir is removed on success and failure alike.
+install_release_binary() {
+  local repo=$1 asset_re=$2 dest=$3 bin=$4
+  local json url tmp
+  json="$(curl -fsSL "https://api.github.com/repos/$repo/releases/latest")" || return 1
+  url="$(printf '%s' "$json" | jq -r --arg re "$asset_re" \
+    '[.assets[] | select(.name | test($re)) | .browser_download_url][0]')" || return 1
+  if [ -z "$url" ] || [ "$url" = "null" ]; then
+    return 1
+  fi
+  tmp="$(mktemp -d)" || return 1
+  if curl -fsSL "$url" -o "$tmp/asset" && tar -xf "$tmp/asset" -C "$tmp" &&
+    find "$tmp" -type f -name "$bin" -exec mv {} "$dest/$bin" \; &&
+    [ -f "$dest/$bin" ]; then
+    chmod +x "$dest/$bin"
+    rm -rf "$tmp"
+    return 0
+  fi
+  rm -rf "$tmp"
+  return 1
+}
+
+zellij_release_install() {
+  mkdir -p "$HOME/.bin"
+  install_release_binary zellij/zellij \
+    "zellij-$(uname -m)-unknown-linux-musl\\.tar\\.gz" "$HOME/.bin" zellij
+}
+
+lazygit_release_install() {
+  mkdir -p "$HOME/.bin"
+  install_release_binary jesseduffield/lazygit \
+    "lazygit_[0-9.]+_Linux_$(uname -m)\\.tar\\.gz" "$HOME/.bin" lazygit
+}
+
+install_packages_root() {
+  have apt-get ||
+    die "--allow-root mode needs apt (Ubuntu/Debian); this machine has none."
+  apt_install_base
+  step "Install gh (GitHub apt repo)" gh_apt_install
+  step "Install zellij (release binary)" zellij_release_install
+  step "Install lazygit (release binary)" lazygit_release_install
 }
 
 # ---------------------------------------------------------------- tools
@@ -354,6 +461,7 @@ chezmoi_install() {
 # gh auth setup-git then makes git use gh as its credential helper, so the
 # private dotfiles repo clones over HTTPS without any further setup.
 ensure_github_auth() {
+  have gh || die "gh (GitHub CLI) is not installed, cannot authenticate to GitHub"
   if gh auth status >/dev/null 2>&1; then
     skip "GitHub auth (gh)"
   else
@@ -457,7 +565,7 @@ EOF
 
 setup_fish() {
   fish_extra_paths
-  try "fish finds the brew-installed tools (zellij, lazygit, gh)" \
+  try "fish finds the newly installed tools (zellij, lazygit, gh)" \
     fish -c 'command -v zellij'
   try "fisher update (fzf.fish, fc-fish, nvm.fish)" fish -c 'fisher update'
   try "omf install (Oh My Fish bundle)" fish -c 'omf install'
@@ -480,7 +588,7 @@ setup_fish() {
     skip "fish is the login shell"
     return
   fi
-  grep -qx "$fish_path" /etc/shells || echo "$fish_path" | sudo tee -a /etc/shells >/dev/null
+  grep -qx "$fish_path" /etc/shells || echo "$fish_path" | $SUDO tee -a /etc/shells >/dev/null
   if interactive "Make fish the login shell (chsh asks for your password)" chsh -s "$fish_path"; then
     ok "Login shell is fish"
   else
@@ -503,10 +611,14 @@ main() {
   local start=$SECONDS
 
   section "Packages"
-  case "$OS_ID" in
-    ubuntu) install_packages_ubuntu ;;
-    *)      ensure_brew; brew_install "${BREW_PACKAGES[@]}" ;;
-  esac
+  if [ "$AS_ROOT" = 1 ]; then
+    install_packages_root
+  else
+    case "$OS_ID" in
+      ubuntu) install_packages_ubuntu ;;
+      *)      ensure_brew; brew_install "${BREW_PACKAGES[@]}" ;;
+    esac
+  fi
   section "Rust";        install_rust
   section "hishtory";    install_hishtory
   section "Oh My Fish";  install_omf

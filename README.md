@@ -18,6 +18,22 @@ To see all output on screen as well, run it with `VERBOSE=1`:
 VERBOSE=1 bash -c "$(curl -fsSL https://raw.githubusercontent.com/kimusan/bootstrap/main/bootstrap.sh)"
 ```
 
+## Root mode (VPS)
+
+On a VPS or similar where root is the only user, run it as root with:
+
+```bash
+bootstrap.sh --allow-root
+```
+
+Without the flag, the script refuses to run as root. In root mode:
+
+- No sudo: privileged steps run directly (minimal VPS images often don't even have `sudo`).
+- Homebrew is skipped — it refuses to run as root. `gh` is installed from GitHub's own apt repository instead, and `zellij` and `lazygit` as static release binaries into `~/.bin` (on fish's PATH via the dotfiles).
+- Everything else (apt packages, Rust, hishtory, Oh My Fish, chezmoi, fish as the login shell, LazyVim) is identical, just under `/root`.
+
+Needs apt (Ubuntu or Debian); on Debian there are no PPAs, so neovim comes from the archive and may be too old for LazyVim.
+
 ## Encrypted dotfiles
 
 A few dotfiles are encrypted with [age](https://age-encryption.org): `config.fish`, `.git-credentials`, `~/.bin/wtf` and the ChatGPT token. They're encrypted to an age key pair, not to a passphrase, so chezmoi decrypts them without prompting.
