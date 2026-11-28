@@ -378,14 +378,21 @@ install_release_binary() {
 
 zellij_release_install() {
   mkdir -p "$HOME/.bin"
-  install_release_binary zellij/zellij \
+  install_release_binary zellij-org/zellij \
     "zellij-$(uname -m)-unknown-linux-musl\\.tar\\.gz" "$HOME/.bin" zellij
 }
 
 lazygit_release_install() {
+  # lazygit names its assets lazygit_<ver>_linux_<arch>.tar.gz, all lowercase,
+  # and calls aarch64 "arm64" (zellij uses aarch64, hence no shared helper).
+  local arch
+  case "$(uname -m)" in
+    aarch64|arm64) arch=arm64 ;;
+    *)             arch="$(uname -m)" ;;
+  esac
   mkdir -p "$HOME/.bin"
   install_release_binary jesseduffield/lazygit \
-    "lazygit_[0-9.]+_Linux_$(uname -m)\\.tar\\.gz" "$HOME/.bin" lazygit
+    "lazygit_[0-9.]+_linux_${arch}\\.tar\\.gz" "$HOME/.bin" lazygit
 }
 
 install_packages_root() {
