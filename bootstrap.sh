@@ -11,7 +11,8 @@
 # On a VPS or similar where root is the only user:
 #   bootstrap.sh --allow-root
 # (Homebrew refuses to run as root; in this mode gh comes from GitHub's apt
-# repository and zellij and lazygit are installed as release binaries.)
+# repository — release .deb as fallback — and zellij and lazygit are
+# installed as release binaries.)
 #
 # Use the bash -c form, not `curl | bash`: chezmoi asks for the age passphrase
 # and chsh asks for your password, and both need the terminal on stdin.
@@ -336,20 +337,47 @@ install_packages_ubuntu() {
 }
 
 # Homebrew refuses to run as root, so in --allow-root mode the brew tools
-# come from elsewhere: gh from GitHub's own apt repository, zellij and
-# lazygit as static (musl) release binaries unpacked into ~/.bin, which the
-# dotfiles' conf.d/paths.fish puts on fish's PATH.
-GH_KEYRING="${GH_KEYRING:-/usr/share/keyrings/githubcli-archive-keyring.gpg}"
+# come from elsewhere: gh from GitHub's apt repository (release .deb
+# fallback), zellij and lazygit as static (musl) release binaries unpacked
+# into ~/.bin, which the dotfiles' conf.d/paths.fish puts on fish's PATH.
+# NOTE the /packages prefix: GitHub moved the apt repository there (the bare
+# https://cli.github.com root stopped serving dists, apt then fails with
+# "does not have a Release file"). Everything is chained with && because
+# this runs inside `if _run ...` and a background job forked from an if
+# condition inherits the errexit suppression — set -e would NOT abort it
+# when apt update fails, and the .deb fallback would never trigger.
+GH_KEYRING="${GH_KEYRING:-/etc/apt/keyrings/githubcli-archive-keyring.gpg}"
 GH_APT_LIST="${GH_APT_LIST:-/etc/apt/sources.list.d/github-cli.list}"
 
 gh_apt_install() {
-  curl -fsSL https://cli.github.com/github-cli.gpg |
-    $SUDO tee "$GH_KEYRING" >/dev/null
-  printf 'deb [arch=%s signed-by=%s] https://cli.github.com stable main\n' \
-    "$(dpkg --print-architecture)" "$GH_KEYRING" |
-    $SUDO tee "$GH_APT_LIST" >/dev/null
-  apt_get update -qq
-  apt_get install -y gh
+  $SUDO mkdir -p -m 755 "$(dirname "$GH_KEYRING")" &&
+    curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg |
+      $SUDO tee "$GH_KEYRING" >/dev/null &&
+    printf 'deb [arch=%s signed-by=%s] https://cli.github.com/packages stable main\n' \
+      "$(dpkg --print-architecture)" "$GH_KEYRING" |
+      $SUDO tee "$GH_APT_LIST" >/dev/null &&
+    apt_get update -qq &&
+    apt_get install -y gh
+}
+
+# Fallback for networks where cli.github.com is unreachable: gh also ships
+# .debs on its GitHub releases, on the same api.github.com that the zellij
+# and lazygit installs already use. dpkg needs no repository metadata, and
+# its dependency (git) is already installed by apt_install_base.
+gh_deb_install() {
+  local arch tmp json url rc=1
+  arch="$(dpkg --print-architecture)"
+  tmp="$(mktemp -d)" || return 1
+  if json="$(curl -fsSL https://api.github.com/repos/cli/cli/releases/latest)" &&
+    url="$(printf '%s' "$json" | jq -r --arg re "gh_[0-9.]+_linux_${arch}\\.deb" \
+      '[.assets[] | select(.name | test($re)) | .browser_download_url][0]')" &&
+    [ -n "$url" ] && [ "$url" != "null" ] &&
+    curl -fsSL "$url" -o "$tmp/gh.deb" &&
+    $SUDO dpkg -i "$tmp/gh.deb"; then
+    rc=0
+  fi
+  rm -rf "$tmp"
+  return "$rc"
 }
 
 # install_release_binary OWNER/REPO ASSET-REGEX DEST BINARY: download the
@@ -399,7 +427,14 @@ install_packages_root() {
   have apt-get ||
     die "--allow-root mode needs apt (Ubuntu/Debian); this machine has none."
   apt_install_base
-  step "Install gh (GitHub apt repo)" gh_apt_install
+  if _run "Install gh (GitHub apt repo)" gh_apt_install; then
+    :
+  else
+    _show_failure "Install gh (GitHub apt repo)"
+    warn "GitHub's apt repository failed; installing the gh release .deb instead"
+    rm -f "$GH_APT_LIST"
+    step "Install gh (release .deb)" gh_deb_install
+  fi
   step "Install zellij (release binary)" zellij_release_install
   step "Install lazygit (release binary)" lazygit_release_install
 }

@@ -29,7 +29,7 @@ bootstrap.sh --allow-root
 Without the flag, the script refuses to run as root. In root mode:
 
 - No sudo: privileged steps run directly (minimal VPS images often don't even have `sudo`).
-- Homebrew is skipped — it refuses to run as root. `gh` is installed from GitHub's own apt repository instead, and `zellij` and `lazygit` as static release binaries into `~/.bin` (on fish's PATH via the dotfiles).
+- Homebrew is skipped — it refuses to run as root. `gh` is installed from GitHub's apt repository (falling back to the release `.deb` from GitHub releases if that repository is unreachable), and `zellij` and `lazygit` as static release binaries into `~/.bin` (on fish's PATH via the dotfiles).
 - Everything else (apt packages, Rust, hishtory, Oh My Fish, chezmoi, fish as the login shell, LazyVim) is identical, just under `/root`.
 
 Needs apt (Ubuntu or Debian); on Debian there are no PPAs, so neovim comes from the archive and may be too old for LazyVim.
