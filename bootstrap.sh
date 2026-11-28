@@ -455,11 +455,53 @@ install_rust() {
 
 hishtory_install() { curl -fsSL https://hishtory.dev/install.py | python3 -; }
 
+# Fallback: hishtory's installer needs api.hishtory.dev for its download
+# manifest, and that backend can be down (502) — hishtory also ships the
+# raw binaries on its GitHub releases, which need no manifest. Mirrors what
+# install.py does: download the binary and let it install itself.
+# --offline: this path only runs when hishtory's backend was already
+# unreachable, and a plain `install` registers the device with that backend
+# (it dies with 502 while the backend is down). Offline install skips
+# registration; the usual `hishtory init <secret>` links the device to the
+# account afterwards. It also doesn't copy the binary into ~/.hishtory, so
+# do that here.
+hishtory_release_install() {
+  local arch
+  case "$(uname -m)" in
+    x86_64)  arch=amd64 ;;
+    aarch64) arch=arm64 ;;
+    armv7l)  arch=arm ;;
+    *)       return 1 ;;
+  esac
+  local tmp json
+  tmp="$(mktemp)" || return 1
+  if json="$(curl -fsSL https://api.github.com/repos/ddworken/hishtory/releases/latest)" &&
+    url="$(printf '%s' "$json" | jq -r --arg re "hishtory-linux-${arch}\$" \
+      '[.assets[] | select(.name | test($re)) | .browser_download_url][0]')" &&
+    [ -n "$url" ] && [ "$url" != "null" ] &&
+    curl -fsSL "$url" -o "$tmp" &&
+    chmod +x "$tmp" &&
+    "$tmp" install --offline &&
+    mkdir -p "$HOME/.hishtory" &&
+    cp "$tmp" "$HOME/.hishtory/hishtory"; then
+    rm -f "$tmp"
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
+}
+
 install_hishtory() {
   if [ -x "$HOME/.hishtory/hishtory" ]; then
     skip "hishtory"
   else
-    step "Install hishtory" hishtory_install
+    if _run "Install hishtory" hishtory_install; then
+      :
+    else
+      _show_failure "Install hishtory"
+      warn "hishtory.dev installer failed; installing the release binary from GitHub instead"
+      step "Install hishtory (release binary)" hishtory_release_install
+    fi
   fi
 }
 
